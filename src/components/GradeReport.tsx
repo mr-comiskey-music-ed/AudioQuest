@@ -360,7 +360,7 @@ export const GradeReport: React.FC<GradeReportProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-300">
-                  Student Full Name
+                  Student Name
                 </label>
                 <div className="flex items-center gap-2 bg-slate-950 px-3.5 py-2.5 rounded-lg border border-slate-800 focus-within:border-amber-500 transition-colors">
                   <User className="w-4 h-4 text-slate-500 shrink-0" />
@@ -368,7 +368,7 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                     type="text"
                     value={studentName}
                     onChange={(e) => handleStudentNameChange(e.target.value)}
-                    placeholder="Enter your first & last name..."
+                    placeholder="Enter your name..."
                     className="bg-transparent text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none w-full"
                   />
                 </div>
