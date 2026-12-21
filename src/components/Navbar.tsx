@@ -54,7 +54,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <span>AudioQuest</span>
         </button>
 
-        {/* Zone 2: Navigation Links (Green for Adventure, Red for Grade Report, Blue for Effects & Gear) */}
+        {/* Zone 2: Navigation Links (Green for Adventure, Red for Turn In, Blue for Effects & Gear) */}
         <nav className="flex flex-wrap sm:flex-nowrap items-center justify-center sm:justify-end gap-1.5 md:gap-3 text-xs md:text-sm font-medium w-full sm:w-auto">
           {/* TAB 1: ADVENTURE (GREEN) */}
           <button
@@ -68,7 +68,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             Choose-Your-Own-Adventure
           </button>
 
-          {/* TAB 2: GRADE REPORT (RED) */}
+          {/* TAB 2: TURN IN (RED) */}
           <button
             onClick={() => setActiveTab('grade-report')}
             className={`px-3 sm:px-4 py-2 rounded-lg transition-all duration-200 whitespace-nowrap flex items-center gap-1.5 font-semibold cursor-pointer ${
@@ -78,7 +78,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             }`}
           >
             <FileSpreadsheet className="w-4 h-4 text-current" />
-            <span>Grade Report</span>
+            <span>Turn In</span>
           </button>
 
           {/* TAB 3: EFFECTS & GEAR (BLUE) */}

@@ -44,6 +44,8 @@ import {
   saveCompletedScenario,
 } from '../utils/portfolioStorage';
 import { AudioVisualizer } from './AudioVisualizer';
+import { Assignment, nextAssigned } from '../utils/assignment';
+import { allScenarios } from '../data';
 import {
   AudioEffectIcon,
   AudioEffectCard,
@@ -120,6 +122,12 @@ interface StudentAdventureProps {
   onViewGradeReport?: () => void;
   onOpenSchematics?: (effect?: AudioEffectType) => void;
   resetTrigger?: number;
+  /** The teacher's assignment link: only these challenges show, and Next follows them in order. */
+  assignment?: Assignment | null;
+  /** Open this challenge (the step bar's chips and Next). `n` changes on every request. */
+  request?: { id: string; n: number } | null;
+  /** The challenge on screen (null on the menu), for the step bar. */
+  onActiveChange?: (id: string | null, done: boolean) => void;
 }
 
 export const StudentAdventure: React.FC<StudentAdventureProps> = ({
@@ -128,6 +136,9 @@ export const StudentAdventure: React.FC<StudentAdventureProps> = ({
   onViewGradeReport,
   onOpenSchematics,
   resetTrigger,
+  assignment = null,
+  request = null,
+  onActiveChange,
 }) => {
   // Student Portfolio across all challenges
   const [portfolio, setPortfolio] = useState<StudentPortfolio | null>(() =>
@@ -136,6 +147,9 @@ export const StudentAdventure: React.FC<StudentAdventureProps> = ({
 
   // Track & Scenario selection with localStorage auto-save restoration
   const [selectedTrack, setSelectedTrack] = useState<TrackType>(() => {
+    // An assignment opens on the track of its first challenge.
+    const first = assignment ? allScenarios.find((s) => s.id === assignment.ids[0]) : undefined;
+    if (first) return first.track;
     const saved = localStorage.getItem('aq_active_track');
     return (saved === 'recording' ? 'recording' : 'mixing') as TrackType;
   });
@@ -295,7 +309,24 @@ export const StudentAdventure: React.FC<StudentAdventureProps> = ({
     setPortfolio(getStoredPortfolio());
   }, []);
 
-  const currentScenarios = selectedTrack === 'mixing' ? mixingScenarios : recordingScenarios;
+  // The step bar asked for a challenge.
+  useEffect(() => {
+    if (!request) return;
+    const s = allScenarios.find((x) => x.id === request.id);
+    if (s) {
+      setSelectedTrack(s.track);
+      startScenario(s);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request?.n]);
+
+  useEffect(() => {
+    onActiveChange?.(activeScenario?.id ?? null, isCompleted);
+  }, [activeScenario?.id, isCompleted]);
+
+  const inAssignment = (id: string) => !assignment || assignment.ids.includes(id);
+  const trackCount = (track: TrackType) => (track === 'mixing' ? mixingScenarios : recordingScenarios).filter((s) => inAssignment(s.id)).length;
+  const currentScenarios = (selectedTrack === 'mixing' ? mixingScenarios : recordingScenarios).filter((s) => inAssignment(s.id));
   const currentQuestion = activeScenario ? activeScenario.questions[questionIndex] : null;
 
   const startScenario = (scenario: Scenario) => {
@@ -361,15 +392,9 @@ export const StudentAdventure: React.FC<StudentAdventureProps> = ({
   const completeAdventure = (finalLogs: QuestionAttemptLog[]) => {
     if (!activeScenario) return;
 
-    // Student identity comes strictly from Grade Report / storage
-    const currentName =
-      localStorage.getItem('aq_student_name') ||
-      portfolio?.studentName ||
-      'Student';
-    const currentPeriod =
-      localStorage.getItem('aq_student_period') ||
-      portfolio?.period ||
-      'Period 1';
+    // No name here: the student types it on the Turn In tab, and it lives only inside the code.
+    const currentName = '';
+    const currentPeriod = '';
 
     const timeSpent = Math.round((Date.now() - startTime) / 1000);
     const totalQuestions = activeScenario.questions.length;
@@ -397,7 +422,7 @@ export const StudentAdventure: React.FC<StudentAdventureProps> = ({
     };
 
     // Save to master student portfolio covering all challenges
-    const updatedPortfolio = saveCompletedScenario(scenarioRecord, currentName, currentPeriod);
+    const updatedPortfolio = saveCompletedScenario(scenarioRecord);
     setPortfolio(updatedPortfolio);
     onPortfolioUpdated?.(updatedPortfolio);
 
@@ -549,7 +574,7 @@ export const StudentAdventure: React.FC<StudentAdventureProps> = ({
                         : 'bg-slate-800 text-slate-400 border border-slate-700'
                     }`}
                   >
-                    12 Challenges
+                    {assignment ? `${trackCount('mixing')} assigned` : '12 Challenges'}
                   </span>
                 </div>
                 <div
@@ -606,7 +631,7 @@ export const StudentAdventure: React.FC<StudentAdventureProps> = ({
                         : 'bg-slate-800 text-slate-400 border border-slate-700'
                     }`}
                   >
-                    6 Challenges
+                    {assignment ? `${trackCount('recording')} assigned` : '6 Challenges'}
                   </span>
                 </div>
                 <div
@@ -651,6 +676,11 @@ export const StudentAdventure: React.FC<StudentAdventureProps> = ({
             </span>
           </div>
 
+          {currentScenarios.length === 0 && (
+            <p className="text-xs text-slate-400 p-4 bg-slate-900/60 border border-slate-800 rounded-xl">
+              None of this assignment&apos;s challenges are in this track. Switch tracks above.
+            </p>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {currentScenarios.map((scenario) => {
               const completedRecord = portfolio?.scenarios.find(
@@ -754,14 +784,10 @@ export const StudentAdventure: React.FC<StudentAdventureProps> = ({
     const savedRecord = portfolio?.scenarios.find((s) => s.scenarioId === activeScenario.id);
     const scorePct = savedRecord?.scorePercentage ?? Math.round((totalPoints / totalQ) * 100);
 
-    const activeStudentName =
-      localStorage.getItem('aq_student_name') ||
-      portfolio?.studentName ||
-      'Student';
-    const activePeriod =
-      localStorage.getItem('aq_student_period') ||
-      portfolio?.period ||
-      'Period 1';
+    // With an assignment, the big button goes to the next assigned challenge, or to Turn In when none is left.
+    const doneIds = (portfolio?.scenarios || []).map((s) => s.scenarioId);
+    const nextId = assignment ? nextAssigned(assignment, doneIds, activeScenario.id) : null;
+    const nextScenario = nextId ? allScenarios.find((s) => s.id === nextId) : undefined;
 
     return (
       <div className="max-w-4xl mx-auto px-4 py-10 space-y-8">
@@ -796,14 +822,14 @@ export const StudentAdventure: React.FC<StudentAdventureProps> = ({
           {/* Performance Stats for this Challenge */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-2xl mx-auto pt-4 border-t border-slate-800">
             <div className="p-3 bg-slate-950/60 rounded-lg border border-slate-800">
-              <div className="text-[11px] text-slate-400">Student Profile</div>
-              <div className="text-sm font-semibold text-white truncate">
-                {activeStudentName}
+              <div className="text-[11px] text-slate-400">Challenges Done</div>
+              <div className="text-sm font-semibold text-white font-mono">
+                {assignment ? `${doneIds.filter((id) => assignment.ids.includes(id)).length} of ${assignment.ids.length}` : portfolio?.totalScenariosCompleted || 1}
               </div>
             </div>
             <div className="p-3 bg-slate-950/60 rounded-lg border border-slate-800">
-              <div className="text-[11px] text-slate-400">Class Section</div>
-              <div className="text-sm font-semibold text-white">{activePeriod}</div>
+              <div className="text-[11px] text-slate-400">Questions</div>
+              <div className="text-sm font-semibold text-white font-mono">{totalQ}</div>
             </div>
             <div className="p-3 bg-slate-950/60 rounded-lg border border-slate-800">
               <div className="text-[11px] text-slate-400">Challenge Score</div>
@@ -847,13 +873,29 @@ export const StudentAdventure: React.FC<StudentAdventureProps> = ({
 
           {/* Primary Action: Choose Another / Next Challenge */}
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
-            <button
-              onClick={exitScenario}
-              className="w-full sm:w-auto px-8 py-3.5 text-sm font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl transition-all shadow-lg shadow-amber-400/20 flex items-center justify-center gap-2 cursor-pointer scale-105"
-            >
-              <span>Choose Another Challenge</span>
-              <ArrowRight className="w-4 h-4 stroke-[2.5]" />
-            </button>
+            {assignment ? (
+              <>
+                <button
+                  onClick={() => (nextScenario ? startScenario(nextScenario) : (exitScenario(), onViewGradeReport?.()))}
+                  data-testid="assignment-next"
+                  className="w-full sm:w-auto px-8 py-3.5 text-sm font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl transition-all shadow-lg shadow-amber-400/20 flex items-center justify-center gap-2 cursor-pointer scale-105"
+                >
+                  <span>{nextScenario ? `Next: ${nextScenario.title}` : 'Next: Turn In'}</span>
+                  <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+                </button>
+                <button onClick={exitScenario} className="text-xs text-slate-400 hover:text-white px-3 py-2 cursor-pointer">
+                  Back to the challenges
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={exitScenario}
+                className="w-full sm:w-auto px-8 py-3.5 text-sm font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl transition-all shadow-lg shadow-amber-400/20 flex items-center justify-center gap-2 cursor-pointer scale-105"
+              >
+                <span>Choose Another Challenge</span>
+                <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+              </button>
+            )}
           </div>
 
           {/* Subtle Grade Report Link */}
@@ -864,7 +906,7 @@ export const StudentAdventure: React.FC<StudentAdventureProps> = ({
                 className="text-xs text-slate-400 hover:text-amber-400 transition-colors flex items-center gap-1.5 py-1 px-3 rounded-lg hover:bg-slate-800/50 cursor-pointer"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-amber-400" />
-                <span>View Grade Report & Get Code ({portfolio?.totalScenariosCompleted || 1} Completed)</span>
+                <span>Turn In: get your code ({portfolio?.totalScenariosCompleted || 1} done)</span>
               </button>
             )}
           </div>

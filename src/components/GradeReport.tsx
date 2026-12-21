@@ -22,16 +22,18 @@ import {
 } from 'lucide-react';
 import {
   decodeSubmissionCode,
-  parseBatchCodes,
+  parseClassCodes,
   encodeStudentPortfolio,
   encodeStudentSession,
 } from '../utils/codec';
 import {
   getStoredPortfolio,
   clearStudentPortfolio,
-  saveCompletedScenario,
-  updateStudentProfileInPortfolio,
+  mergeBroughtInPortfolio,
+  summarizeScenarios,
 } from '../utils/portfolioStorage';
+import { Assignment, assignmentLink } from '../utils/assignment';
+import { allScenarios } from '../data';
 import { StudentPortfolio, CompletedScenarioRecord, StudentSession } from '../types/game';
 import {
   AudioEffectIcon,
@@ -48,6 +50,11 @@ interface GradeReportProps {
   onNavigateToAdventure?: () => void;
   onPortfolioChange?: (portfolio: StudentPortfolio | null) => void;
   onOpenSchematics?: (effect?: AudioEffectType) => void;
+  /** The teacher's assignment link: the code covers just these challenges and carries the title. */
+  assignment?: Assignment | null;
+  /** Name on a code the teacher brought in on this computer (memory only, never saved). */
+  broughtIn?: string;
+  onBroughtIn?: (name: string) => void;
 }
 
 export const GradeReport: React.FC<GradeReportProps> = ({
@@ -58,73 +65,21 @@ export const GradeReport: React.FC<GradeReportProps> = ({
   onNavigateToAdventure,
   onPortfolioChange,
   onOpenSchematics,
+  assignment = null,
+  broughtIn,
+  onBroughtIn,
 }) => {
   // Load current portfolio from props or local storage
   const [portfolio, setPortfolio] = useState<StudentPortfolio | null>(() => {
     return propPortfolio || getStoredPortfolio();
   });
 
-  // Student Profile state (housed exclusively in Grade Report)
-  const [studentName, setStudentName] = useState<string>(() => {
-    return (
-      localStorage.getItem('aq_student_name') ||
-      propPortfolio?.studentName ||
-      getStoredPortfolio()?.studentName ||
-      ''
-    );
-  });
+  // The name is typed fresh each time and lives only inside the code; the app never saves it (same rule as every lab).
+  const [studentName, setStudentName] = useState<string>('');
+  const [teacherOpen, setTeacherOpen] = useState<boolean>(!!initialCode);
 
-  const [period, setPeriod] = useState<string>(() => {
-    return (
-      localStorage.getItem('aq_student_period') ||
-      propPortfolio?.period ||
-      getStoredPortfolio()?.period ||
-      'Period 1'
-    );
-  });
-
-  const [subTab, setSubTab] = useState<'student' | 'teacher'>(() => {
-    if (initialCode) return 'teacher';
-    return defaultSubTab;
-  });
-
-  // Keep portfolio in sync if prop changes
-  useEffect(() => {
-    if (propPortfolio) {
-      setPortfolio(propPortfolio);
-      if (propPortfolio.studentName) setStudentName(propPortfolio.studentName);
-      if (propPortfolio.period) setPeriod(propPortfolio.period);
-    } else {
-      const stored = getStoredPortfolio();
-      setPortfolio(stored);
-      if (stored?.studentName) setStudentName(stored.studentName);
-      if (stored?.period) setPeriod(stored.period);
-    }
-  }, [propPortfolio]);
-
-  const handleStudentNameChange = (name: string) => {
-    setStudentName(name);
-    localStorage.setItem('aq_student_name', name);
-    if (portfolio) {
-      const updated = updateStudentProfileInPortfolio(name, period);
-      if (updated) {
-        setPortfolio(updated);
-        onPortfolioChange?.(updated);
-      }
-    }
-  };
-
-  const handlePeriodChange = (newPeriod: string) => {
-    setPeriod(newPeriod);
-    localStorage.setItem('aq_student_period', newPeriod);
-    if (portfolio) {
-      const updated = updateStudentProfileInPortfolio(studentName, newPeriod);
-      if (updated) {
-        setPortfolio(updated);
-        onPortfolioChange?.(updated);
-      }
-    }
-  };
+  const subTab = 'student' as const;
+  void defaultSubTab;
 
   // Student generator state
   const [submissionScope, setSubmissionScope] = useState<'all' | string>('all');
@@ -133,7 +88,7 @@ export const GradeReport: React.FC<GradeReportProps> = ({
   const [expandedStudentScenarioId, setExpandedStudentScenarioId] = useState<string | null>(null);
 
   // Teacher checker state
-  const [teacherMode, setTeacherMode] = useState<'single' | 'batch'>('single');
+  const [teacherMode, setTeacherMode] = useState<'single' | 'batch'>(initialCode ? 'single' : 'batch');
   const [singleCodeInput, setSingleCodeInput] = useState<string>(initialCode);
   const [batchCodeInput, setBatchCodeInput] = useState<string>('');
   const [copiedRecord, setCopiedRecord] = useState(false);
@@ -154,46 +109,39 @@ export const GradeReport: React.FC<GradeReportProps> = ({
   useEffect(() => {
     if (initialCode) {
       setSingleCodeInput(initialCode);
-      setSubTab('teacher');
+      setTeacherOpen(true);
     }
   }, [initialCode]);
 
-  // Generate Base64 submission code whenever portfolio or scope changes
+  // With an assignment, the code (and the list) has only the assigned challenges, and carries the assignment's title.
+  const shown = portfolio ? portfolio.scenarios.filter((s) => !assignment || assignment.ids.includes(s.scenarioId)) : [];
+  const leftToDo = assignment ? allScenarios.filter((s) => assignment.ids.includes(s.id) && !shown.some((d) => d.scenarioId === s.id)) : [];
+
+  // The code is made from the typed name (never saved) and this browser's finished challenges.
   useEffect(() => {
-    if (!portfolio || portfolio.scenarios.length === 0) {
+    const name = studentName.trim();
+    if (!portfolio || shown.length === 0 || !name) {
       setStudentCode('');
       return;
     }
-
-    if (submissionScope === 'all') {
-      // Encode ALL student work across the app
-      const code = encodeStudentPortfolio(portfolio);
-      setStudentCode(code);
+    const restoredFrom = broughtIn && broughtIn.trim().toLowerCase() !== name.toLowerCase() ? broughtIn.trim() : undefined;
+    if (submissionScope === 'all' || !shown.some((s) => s.scenarioId === submissionScope)) {
+      const base = summarizeScenarios(shown, portfolio.portfolioId);
+      setStudentCode(
+        encodeStudentPortfolio({
+          ...base,
+          studentName: name,
+          ...(assignment ? { assignment: assignment.title } : {}),
+          ...(restoredFrom ? { broughtInFrom: restoredFrom } : {}),
+        })
+      );
     } else {
-      // Encode single specific scenario
-      const targetScenario = portfolio.scenarios.find((s) => s.scenarioId === submissionScope);
-      if (targetScenario) {
-        const singleSessionData: Omit<StudentSession, 'verificationHash'> = {
-          studentName: portfolio.studentName,
-          period: portfolio.period,
-          sessionId: `AQ-${Date.now()}`,
-          completedAt: targetScenario.completedAt,
-          trackId: targetScenario.trackId,
-          trackTitle: targetScenario.trackTitle,
-          scenarioId: targetScenario.scenarioId,
-          scenarioTitle: targetScenario.scenarioTitle,
-          totalQuestions: targetScenario.totalQuestions,
-          firstTryCorrectCount: targetScenario.firstTryCorrectCount,
-          scorePercentage: targetScenario.scorePercentage,
-          totalAttempts: targetScenario.totalAttempts,
-          timeSpentSeconds: targetScenario.timeSpentSeconds,
-          logs: targetScenario.logs,
-        };
-        const code = encodeStudentSession(singleSessionData);
-        setStudentCode(code);
-      }
+      // One challenge only: a one-challenge portfolio code (so it can carry the name it was brought in from too).
+      const base = summarizeScenarios(shown.filter((s) => s.scenarioId === submissionScope), portfolio.portfolioId);
+      setStudentCode(encodeStudentPortfolio({ ...base, studentName: name, ...(restoredFrom ? { broughtInFrom: restoredFrom } : {}) }));
     }
-  }, [portfolio, submissionScope]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [portfolio, submissionScope, studentName, broughtIn]);
 
   // Teacher Single Student Audit live decode
   const singleDecodeResult = singleCodeInput.trim()
@@ -201,8 +149,9 @@ export const GradeReport: React.FC<GradeReportProps> = ({
     : null;
   const decodedPortfolio = singleDecodeResult?.data;
 
-  // Teacher Batch Roster live decode
-  const batchResult = parseBatchCodes(batchCodeInput);
+  // Teacher Batch Roster live decode (flags ⚑ for copying and tampering, teacher only)
+  const classResult = parseClassCodes(batchCodeInput);
+  const batchResult = { validPortfolios: classResult.rows.map((r) => r.portfolio), invalidLines: classResult.invalidLines };
 
   const handleCopyStudentCode = () => {
     if (!studentCode) return;
@@ -248,9 +197,10 @@ export const GradeReport: React.FC<GradeReportProps> = ({
       'Scenarios Breakdown',
       'Last Completed Date',
       'Verification Hash',
+      'Flags',
     ];
 
-    const rows = batchResult.validPortfolios.map((p) => {
+    const rows = batchResult.validPortfolios.map((p, i) => {
       const breakdown = p.scenarios
         .map((s) => `${s.scenarioTitle}: ${s.scorePercentage}% (${s.firstTryCorrectCount}/${s.totalQuestions})`)
         .join('; ');
@@ -266,6 +216,7 @@ export const GradeReport: React.FC<GradeReportProps> = ({
         `"${breakdown}"`,
         `"${new Date(p.updatedAt).toLocaleString()}"`,
         `"${p.verificationHash}"`,
+        `"${classResult.rows[i].flags.join('; ').replace(/"/g, "'")}"`,
       ];
     });
 
@@ -300,104 +251,46 @@ export const GradeReport: React.FC<GradeReportProps> = ({
   return (
     <div className="max-w-6xl mx-auto px-4 py-8 space-y-6">
       {/* Top Header Card */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 bg-slate-900/80 border border-slate-800 rounded-xl">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <FileSpreadsheet className="w-5 h-5 text-amber-400" />
-            <h1 className="text-xl font-bold text-white tracking-tight">
-              Grade Report & Verification
-            </h1>
-          </div>
-          <p className="text-xs text-slate-400">
-            Generate submission codes covering all completed scenarios/instruments and audit student progress.
-          </p>
+      <div className="p-6 bg-slate-900/80 border border-slate-800 rounded-xl space-y-1">
+        <div className="flex items-center gap-2">
+          <FileSpreadsheet className="w-5 h-5 text-amber-400" />
+          <h1 className="text-xl font-bold text-white tracking-tight">Turn in your work</h1>
         </div>
-
-        {/* Unified Subtab Switcher: Student vs Teacher */}
-        <div className="flex items-center gap-1.5 p-1 bg-slate-950 border border-slate-800 rounded-lg shrink-0">
-          <button
-            onClick={() => setSubTab('student')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors flex items-center gap-1.5 ${
-              subTab === 'student'
-                ? 'bg-amber-400 text-slate-950 shadow-sm'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <GraduationCap className="w-3.5 h-3.5" />
-            <span>Student Code Generation</span>
-          </button>
-          <button
-            onClick={() => setSubTab('teacher')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors flex items-center gap-1.5 ${
-              subTab === 'teacher'
-                ? 'bg-amber-400 text-slate-950 shadow-sm'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Teacher Code Checker</span>
-          </button>
-        </div>
+        <p className="text-xs text-slate-400">
+          {assignment ? `${assignment.title}: ` : ''}type your name, then copy your code and paste it into Google Classroom.
+        </p>
       </div>
 
       {/* 1. STUDENT CODE GENERATOR VIEW */}
       {subTab === 'student' && (
         <div className="space-y-6">
-          {/* Student Identification & Class Period (Housed exclusively in Grade Report) */}
-          <div className="p-6 bg-slate-900/80 border border-slate-800 rounded-xl space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-800/80 gap-2">
-              <div className="flex items-center gap-2">
-                <User className="w-4 h-4 text-amber-400" />
-                <h2 className="text-sm font-bold text-white tracking-wide uppercase">
-                  Student Identification & Class Section
-                </h2>
+          {/* Your Name: typed fresh each time, lives only inside the code */}
+          <div className="p-6 bg-slate-900/80 border border-slate-800 rounded-xl space-y-3">
+            {leftToDo.length > 0 && (
+              <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-200" data-testid="not-finished">
+                <strong>Not finished yet!</strong> Still to do: {leftToDo.map((s) => s.title).join(', ')}. You can still turn in what you have.
               </div>
-              <p className="text-xs text-slate-400">
-                Your name & period are embedded directly into your submission code and teacher gradebook.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-300">
-                  Student Name
-                </label>
-                <div className="flex items-center gap-2 bg-slate-950 px-3.5 py-2.5 rounded-lg border border-slate-800 focus-within:border-amber-500 transition-colors">
-                  <User className="w-4 h-4 text-slate-500 shrink-0" />
-                  <input
-                    type="text"
-                    value={studentName}
-                    onChange={(e) => handleStudentNameChange(e.target.value)}
-                    placeholder="Enter your name..."
-                    className="bg-transparent text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none w-full"
-                  />
-                </div>
+            )}
+            <label className="space-y-1.5 block">
+              <span className="text-xs font-semibold text-slate-300">Your Name</span>
+              <div className="flex items-center gap-2 bg-slate-950 px-3.5 py-2.5 rounded-lg border border-slate-800 focus-within:border-amber-500 transition-colors">
+                <User className="w-4 h-4 text-slate-500 shrink-0" />
+                <input
+                  type="text"
+                  value={studentName}
+                  maxLength={40}
+                  autoComplete="off"
+                  data-testid="your-name"
+                  onChange={(e) => setStudentName(e.target.value)}
+                  placeholder="First name and last initial"
+                  className="bg-transparent text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none w-full"
+                />
               </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-300">
-                  Class Period / Lab Section
-                </label>
-                <select
-                  value={period}
-                  onChange={(e) => handlePeriodChange(e.target.value)}
-                  className="w-full bg-slate-950 text-xs sm:text-sm text-slate-200 border border-slate-800 px-3.5 py-2.5 rounded-lg focus:outline-none focus:border-amber-500 transition-colors"
-                >
-                  <option value="Period 1">Period 1</option>
-                  <option value="Period 2">Period 2</option>
-                  <option value="Period 3">Period 3</option>
-                  <option value="Period 4">Period 4</option>
-                  <option value="Period 5">Period 5</option>
-                  <option value="Period 6">Period 6</option>
-                  <option value="Period 7">Period 7</option>
-                  <option value="Period 8">Period 8</option>
-                   <option value="Other">Other</option>
-                </select>
-              </div>
-            </div>
+            </label>
+            <p className="text-[11px] text-slate-400">Your name goes inside your code only. This app never saves it.</p>
           </div>
 
-          {portfolio && portfolio.scenarios.length > 0 ? (
+          {portfolio && shown.length > 0 ? (
             <div className="space-y-6">
               {/* Comprehensive Portfolio Overview Card */}
               <div className="p-6 bg-slate-900/80 border border-slate-800 rounded-xl space-y-4">
@@ -408,10 +301,7 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                       <span>Full Studio Portfolio</span>
                     </span>
                     <h2 className="text-lg font-bold text-white flex items-center gap-2 mt-0.5">
-                      <span>{studentName || portfolio.studentName || 'Student'}</span>
-                      <span className="text-xs font-normal text-slate-400">
-                        ({period || portfolio.period})
-                      </span>
+                      <span>{studentName.trim() || 'Your work'}</span>
                     </h2>
                   </div>
 
@@ -462,7 +352,7 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                     <div className="flex items-center gap-2">
                       <CheckCircle2 className="w-4 h-4 text-amber-400" />
                       <h3 className="text-sm font-semibold text-white">
-                        Official Submission Code (Base64)
+                        Your code
                       </h3>
                     </div>
                     <p className="text-xs text-slate-400">
@@ -479,9 +369,9 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                       className="bg-slate-950 text-xs text-amber-300 border border-slate-800 px-2.5 py-1.5 rounded-lg focus:outline-none focus:border-amber-500"
                     >
                       <option value="all">
-                        ★ All Completed Work ({portfolio.scenarios.length} Scenarios)
+                        ★ {assignment ? 'All assigned work' : 'All Completed Work'} ({shown.length} Scenarios)
                       </option>
-                      {portfolio.scenarios.map((s) => (
+                      {shown.map((s) => (
                         <option key={s.scenarioId} value={s.scenarioId}>
                           Only {s.scenarioTitle} ({s.scorePercentage}%)
                         </option>
@@ -494,7 +384,7 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5 p-2 bg-slate-950/80 rounded-lg border border-slate-800/80 text-[11px]">
                   <span className="text-slate-400 font-medium">Covered in this code:</span>
                   {submissionScope === 'all' ? (
-                    portfolio.scenarios.map((s) => (
+                    shown.map((s) => (
                       <span
                         key={s.scenarioId}
                         className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-amber-300 font-mono"
@@ -514,6 +404,8 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                     readOnly
                     rows={3}
                     value={studentCode}
+                    placeholder="Your code shows up here once you type your name."
+                    data-testid="your-code"
                     className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs font-mono text-amber-300/90 focus:outline-none select-all break-all"
                   />
                 </div>
@@ -521,29 +413,17 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                   <button
                     onClick={handleCopyStudentCode}
+                    disabled={!studentCode}
                     className="px-4 py-2 text-xs font-semibold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-lg transition-colors flex items-center gap-2 shadow-sm"
                   >
                     {studentCopied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                     <span>
                       {studentCopied
-                        ? `Copied Code (${submissionScope === 'all' ? 'All ' + portfolio.scenarios.length + ' Scenarios' : '1 Scenario'})!`
-                        : 'Copy Code for Teacher'}
+                        ? 'Copied! Paste it into Google Classroom.'
+                        : 'Copy Code'}
                     </span>
                   </button>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => {
-                        setSingleCodeInput(studentCode);
-                        setSubTab('teacher');
-                        setTeacherMode('single');
-                      }}
-                      className="px-3 py-2 text-xs font-medium text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors flex items-center gap-1.5"
-                    >
-                      <span>Inspect Code in Teacher Checker</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
                 </div>
               </div>
 
@@ -564,7 +444,7 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                 </div>
 
                 <div className="space-y-3">
-                  {portfolio.scenarios.map((scenario) => {
+                  {shown.map((scenario) => {
                     const isExpanded = expandedStudentScenarioId === scenario.scenarioId;
                     return (
                       <div
@@ -724,8 +604,20 @@ export const GradeReport: React.FC<GradeReportProps> = ({
         </div>
       )}
 
-      {/* 2. TEACHER CODE CHECKER VIEW */}
-      {subTab === 'teacher' && (
+      {/* 2. TEACHER TOOLS: closed by default so students aren't pointed at them (same pattern in every lab). */}
+      <div className="pt-2">
+        <button
+          onClick={() => setTeacherOpen((o) => !o)}
+          data-testid="teacher-tools"
+          aria-expanded={teacherOpen}
+          className="px-3 py-1.5 text-xs font-semibold text-slate-400 hover:text-white bg-slate-900 border border-slate-800 rounded-lg flex items-center gap-1.5 cursor-pointer"
+        >
+          <ShieldCheck className="w-3.5 h-3.5" />
+          <span>Teacher tools</span>
+          {teacherOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+        </button>
+      </div>
+      {teacherOpen && (
         <div className="space-y-6">
           {/* Sub Navigation within Teacher Checker */}
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
@@ -738,7 +630,7 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                Single Student Audit
+                One student
               </button>
               <button
                 onClick={() => setTeacherMode('batch')}
@@ -748,7 +640,7 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                Batch Roster Import
+                Grade a class
               </button>
             </div>
 
@@ -777,6 +669,13 @@ export const GradeReport: React.FC<GradeReportProps> = ({
               </div>
 
               {/* Validation Status / Error Message */}
+              {singleDecodeResult?.valid && (singleDecodeResult.error || decodedPortfolio?.broughtInFrom) && (
+                <div className="p-4 bg-amber-950/30 border border-amber-500/40 rounded-xl text-xs text-amber-200 space-y-1" data-testid="single-flags">
+                  {singleDecodeResult.error && <div>⚑ Edited or damaged: this code fails its check, so it may have been changed by hand.</div>}
+                  {decodedPortfolio?.broughtInFrom && <div>⚑ Brought in from {decodedPortfolio.broughtInFrom}&apos;s code.</div>}
+                </div>
+              )}
+              {decodedPortfolio?.assignment && <p className="text-xs text-slate-400">Assignment: {decodedPortfolio.assignment}</p>}
               {singleCodeInput.trim() && singleDecodeResult && !singleDecodeResult.valid && (
                 <div className="p-4 bg-rose-950/30 border border-rose-500/40 rounded-xl flex items-center gap-3 text-xs text-rose-300">
                   <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
@@ -1131,7 +1030,7 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                       <thead>
                         <tr className="border-b border-slate-800 text-slate-400">
                           <th className="py-2.5 px-3">Student Name</th>
-                          <th className="py-2.5 px-3">Period</th>
+                          <th className="py-2.5 px-3" title="Worth a look: hover for why">⚑</th>
                           <th className="py-2.5 px-3">Scenarios Completed</th>
                           <th className="py-2.5 px-3">Overall Score %</th>
                           <th className="py-2.5 px-3">1st Try Correct</th>
@@ -1143,7 +1042,9 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                         {batchResult.validPortfolios.map((p, idx) => (
                           <tr key={idx} className="hover:bg-slate-950/40">
                             <td className="py-3 px-3 font-semibold text-white">{p.studentName}</td>
-                            <td className="py-3 px-3 text-slate-400">{p.period}</td>
+                            <td className="py-3 px-3 text-amber-300 font-bold" title={classResult.rows[idx].flags.join('\n')} data-testid="batch-flag">
+                              {classResult.rows[idx].flags.length ? `⚑${classResult.rows[idx].flags.length > 1 ? ' ' + classResult.rows[idx].flags.length : ''}` : ''}
+                            </td>
                             <td className="py-3 px-3 text-slate-300">
                               <span className="font-medium text-amber-300">
                                 {p.totalScenariosCompleted} scenarios
@@ -1164,8 +1065,8 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                             <td className="py-3 px-3">
                               <button
                                 onClick={() => {
-                                  const code = encodeStudentPortfolio(p);
-                                  setSingleCodeInput(code);
+                                  // The code exactly as pasted, so an edited one still shows its warning.
+                                  setSingleCodeInput(classResult.rows[idx].code);
                                   setTeacherMode('single');
                                 }}
                                 className="text-amber-400 hover:text-amber-300 underline font-medium text-[11px]"
@@ -1178,12 +1079,150 @@ export const GradeReport: React.FC<GradeReportProps> = ({
                       </tbody>
                     </table>
                   </div>
+                  {classResult.rows.some((r) => r.flags.length > 0) && (
+                    <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/5 text-[11px] text-amber-200 space-y-1" data-testid="batch-flag-list">
+                      <div className="font-semibold">⚑ Worth a look (teacher only, never part of a grade)</div>
+                      {classResult.rows
+                        .filter((r) => r.flags.length > 0)
+                        .map((r, i) => (
+                          <div key={i}>
+                            <strong>{r.portfolio.studentName}:</strong> {r.flags.join('; ')}
+                          </div>
+                        ))}
+                    </div>
+                  )}
                 </div>
+              )}
+              {batchResult.invalidLines.length > 0 && (
+                <p className="text-xs text-rose-300">
+                  Couldn&apos;t read {batchResult.invalidLines.length} line{batchResult.invalidLines.length > 1 ? 's' : ''}: {batchResult.invalidLines.map((l) => l.raw).join(', ')}. Ask
+                  those students to copy their code again.
+                </p>
               )}
             </div>
           )}
+
+          <AssignmentLinkBuilder />
+          <BringInCode onBroughtIn={(p) => {
+            setPortfolio(p);
+            onPortfolioChange?.(p);
+          }} onName={onBroughtIn} />
         </div>
       )}
+    </div>
+  );
+};
+
+/** Teacher tools > Make an assignment link: pick challenges, name it, copy the link for Google Classroom. */
+const AssignmentLinkBuilder: React.FC = () => {
+  const [picked, setPicked] = useState<string[]>([]);
+  const [title, setTitle] = useState('');
+  const [copied, setCopied] = useState(false);
+  const link = picked.length ? assignmentLink(picked, title) : '';
+  const toggle = (id: string) => {
+    setCopied(false);
+    setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  };
+  return (
+    <div className="p-6 bg-slate-900/60 border border-slate-800 rounded-xl space-y-3" data-testid="assignment-builder">
+      <h3 className="text-sm font-semibold text-white">Make an assignment link</h3>
+      <p className="text-xs text-slate-400">
+        Students who open the link see only these challenges, a step bar walks them through in order, and their code covers just these.
+      </p>
+      <input
+        value={title}
+        onChange={(e) => {
+          setTitle(e.target.value);
+          setCopied(false);
+        }}
+        maxLength={60}
+        placeholder="Assignment name (e.g. Mixing Unit 1)"
+        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+      />
+      {(['mixing', 'recording'] as const).map((track) => (
+        <div key={track} className="space-y-1">
+          <div className="text-[11px] font-mono uppercase tracking-wider text-amber-400">{track === 'mixing' ? 'Mixing' : 'Recording'}</div>
+          <div className="flex flex-wrap gap-1.5">
+            {allScenarios
+              .filter((s) => s.track === track)
+              .map((s) => (
+                <label key={s.id} className={`px-2 py-1 rounded-md border text-xs cursor-pointer ${picked.includes(s.id) ? 'bg-amber-400 text-slate-950 border-amber-300 font-semibold' : 'bg-slate-950 text-slate-300 border-slate-800'}`}>
+                  <input type="checkbox" className="sr-only" checked={picked.includes(s.id)} onChange={() => toggle(s.id)} />
+                  {s.title}
+                </label>
+              ))}
+          </div>
+        </div>
+      ))}
+      <input readOnly value={link} placeholder="Pick at least one challenge" onFocus={(e) => e.currentTarget.select()} className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-amber-300" data-testid="assignment-link" />
+      <button
+        disabled={!link}
+        onClick={() => {
+          navigator.clipboard.writeText(link).then(() => setCopied(true), () => setCopied(false));
+        }}
+        className="px-4 py-2 text-xs font-semibold bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 rounded-lg"
+      >
+        {copied ? 'Copied! Paste it into the Classroom assignment.' : 'Copy link'}
+      </button>
+    </div>
+  );
+};
+
+/**
+ * Teacher tools > Bring in a student's code: a student's last code added to this browser's work (new computer,
+ * cleared browser). Teacher only (his call: a student restore box invites copying). Each challenge keeps the better
+ * score. The name stays in memory only; a code later made under another name records it and is flagged.
+ */
+const BringInCode: React.FC<{ onBroughtIn: (p: StudentPortfolio) => void; onName?: (name: string) => void }> = ({ onBroughtIn, onName }) => {
+  const [text, setText] = useState('');
+  const [state, setState] = useState<'idle' | 'ask' | 'bad' | 'done'>('idle');
+  const res = text.trim() ? decodeSubmissionCode((text.match(/AUDIOQUEST-[A-Za-z0-9+/=]+/) || [text.trim()])[0]) : null;
+  const ok = !!res?.valid && !!res.data && !res.error;
+  return (
+    <div className="p-6 bg-slate-900/60 border border-slate-800 rounded-xl space-y-3" data-testid="bring-in">
+      <h3 className="text-sm font-semibold text-white">Bring in a student&apos;s code</h3>
+      <p className="text-xs text-slate-400">
+        For a student on a different computer, or whose browser was cleared: paste their last code and their challenges are added to this browser. A challenge already done here keeps the better score.
+      </p>
+      <textarea
+        rows={2}
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          setState('idle');
+        }}
+        placeholder="Paste one student's code"
+        className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none"
+      />
+      {state === 'idle' && (
+        <button disabled={!text.trim()} onClick={() => setState(ok ? 'ask' : 'bad')} className="px-4 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white rounded-lg">
+          Bring In
+        </button>
+      )}
+      {state === 'bad' && <p className="text-xs text-rose-300">That code couldn&apos;t be read, or it was edited. Ask the student to copy it again.</p>}
+      {state === 'ask' && res?.data && (
+        <div className="space-y-2">
+          <p className="text-xs text-amber-200">
+            Are you sure? This adds <strong>{res.data.studentName}</strong>&apos;s {res.data.scenarios.length} challenge{res.data.scenarios.length === 1 ? '' : 's'} to this browser.
+          </p>
+          <div className="flex gap-2">
+            <button
+              onClick={() => {
+                onBroughtIn(mergeBroughtInPortfolio(res.data!));
+                onName?.(res.data!.studentName);
+                setState('done');
+              }}
+              className="px-4 py-2 text-xs font-semibold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-lg"
+            >
+              Yes, bring it in
+            </button>
+            <button onClick={() => setState('idle')} className="px-3 py-2 text-xs text-slate-400 hover:text-white">
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {state === 'done' && <p className="text-xs text-emerald-300">Done. Their work is on this browser now. If someone else types their name on a code, it will be flagged.</p>}
     </div>
   );
 };

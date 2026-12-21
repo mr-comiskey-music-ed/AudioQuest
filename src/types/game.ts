@@ -74,6 +74,10 @@ export interface StudentPortfolio {
   overallTimeSpentSeconds: number;
   scenarios: CompletedScenarioRecord[];
   verificationHash: string;
+  /** Assignment title from the teacher's link (Dec 2026; older codes don't have it). In the hash when present. */
+  assignment?: string;
+  /** Name on a code the teacher brought in on this computer, when a different name made this code. In the hash when present. */
+  broughtInFrom?: string;
 }
 
 export interface StudentSession {
